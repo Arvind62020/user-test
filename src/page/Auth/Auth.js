@@ -50,6 +50,25 @@ const getConfigErrorResponse = () => {
   };
 };
 
+function normalizeWorkingHoursValue(value) {
+  const raw = (value || "").trim();
+  if (!/^\d{2}:\d{2}$/.test(raw)) {
+    return "08:00";
+  }
+  const [hour, minute] = raw.split(":").map((part) => Number(part));
+  if (
+    Number.isNaN(hour) ||
+    Number.isNaN(minute) ||
+    hour < 0 ||
+    hour > 23 ||
+    minute < 0 ||
+    minute > 59
+  ) {
+    return "08:00";
+  }
+  return raw;
+}
+
 export function watchAuthState(callback) {
   if (!auth) {
     callback(null);
@@ -127,6 +146,7 @@ export async function signupWithEmail({ name, email, password, role }) {
       role,
       address: "",
       roleNo: "",
+      workingHours: "08:00",
     });
 
     if (!profileSaveResult.ok) {
@@ -164,7 +184,13 @@ export async function getUserProfile(uid, email = "") {
       const emailSnap = await getDoc(emailRef);
 
       if (emailSnap.exists()) {
-        return { ok: true, profile: emailSnap.data() };
+        return {
+          ok: true,
+          profile: {
+            ...emailSnap.data(),
+            workingHours: normalizeWorkingHoursValue(emailSnap.data()?.workingHours || "08:00"),
+          },
+        };
       }
     }
 
@@ -183,6 +209,7 @@ export async function getUserProfile(uid, email = "") {
           adminId: "",
           address: "",
           roleNo: "",
+          workingHours: "08:00",
         },
       };
     }
@@ -200,19 +227,39 @@ export async function getUserProfile(uid, email = "") {
           { merge: true }
         );
         await deleteDoc(legacyRef);
-        return { ok: true, profile: { ...profile, email: migrationEmail } };
+        return {
+          ok: true,
+          profile: {
+            ...profile,
+            email: migrationEmail,
+            workingHours: normalizeWorkingHoursValue(profile?.workingHours || "08:00"),
+          },
+        };
       } catch {
-        return { ok: true, profile: { ...profile, email: migrationEmail } };
+        return {
+          ok: true,
+          profile: {
+            ...profile,
+            email: migrationEmail,
+            workingHours: normalizeWorkingHoursValue(profile?.workingHours || "08:00"),
+          },
+        };
       }
     }
 
-    return { ok: true, profile };
+    return {
+      ok: true,
+      profile: {
+        ...profile,
+        workingHours: normalizeWorkingHoursValue(profile?.workingHours || "08:00"),
+      },
+    };
   } catch (error) {
     return { ok: false, error: getFriendlyError(error) };
   }
 }
 
-export async function saveUserProfile({ uid, name, email, role, address, roleNo }) {
+export async function saveUserProfile({ uid, name, email, role, address, roleNo, workingHours }) {
   const configError = getConfigErrorResponse();
   if (configError || !db) {
     return configError || { ok: false, error: "Firestore is not configured." };
@@ -225,21 +272,23 @@ export async function saveUserProfile({ uid, name, email, role, address, roleNo 
       return { ok: false, error: "Email is required to save profile." };
     }
 
-    await setDoc(
-      doc(db, "users", normalizedEmail),
-      {
-        uid,
-        name: name?.trim() || "",
-        email: normalizedEmail,
-        role: normalizedRole,
-        userId: normalizedRole === "user" ? normalizedEmail : "",
-        adminId: normalizedRole === "admin" ? normalizedEmail : "",
-        address: address?.trim() || "",
-        roleNo: roleNo?.trim() || "",
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true }
-    );
+    const payload = {
+      uid,
+      name: name?.trim() || "",
+      email: normalizedEmail,
+      role: normalizedRole,
+      userId: normalizedRole === "user" ? normalizedEmail : "",
+      adminId: normalizedRole === "admin" ? normalizedEmail : "",
+      address: address?.trim() || "",
+      roleNo: roleNo?.trim() || "",
+      updatedAt: serverTimestamp(),
+    };
+
+    if (workingHours) {
+      payload.workingHours = normalizeWorkingHoursValue(workingHours);
+    }
+
+    await setDoc(doc(db, "users", normalizedEmail), payload, { merge: true });
 
     return { ok: true };
   } catch (error) {
@@ -259,6 +308,7 @@ export async function getAllUsersProfiles() {
       uid: item.data()?.uid || "",
       docId: item.id,
       ...item.data(),
+      workingHours: normalizeWorkingHoursValue(item.data()?.workingHours || "08:00"),
     }));
     return { ok: true, users };
   } catch (error) {
@@ -326,20 +376,68 @@ const toHourMinute = (minutes) => {
   return `${hour}:${minute}`;
 };
 
-const calculateOvertime = (inTime, outTime) => {
+const getWorkedMinutes = (inTime, outTime) => {
   const inMinutes = parseTimeToMinutes(inTime);
   const outMinutes = parseTimeToMinutes(outTime);
   if (inMinutes === null || outMinutes === null || outMinutes <= inMinutes) {
-    return "00:00";
+    return 0;
   }
 
-  const workedMinutes = outMinutes - inMinutes;
-  const standardDayMinutes = 8 * 60;
+  return outMinutes - inMinutes;
+};
+
+const getWorkingHoursMinutes = (workingHours) => {
+  const normalized = normalizeWorkingHoursValue(workingHours || "08:00");
+  const parsed = parseTimeToMinutes(normalized);
+  if (parsed === null) {
+    return 8 * 60;
+  }
+  return parsed;
+};
+
+const calculateWorkedHours = (inTime, outTime) => toHourMinute(getWorkedMinutes(inTime, outTime));
+
+const calculateOvertime = (inTime, outTime, workingHours = "08:00") => {
+  const workedMinutes = getWorkedMinutes(inTime, outTime);
+  const standardDayMinutes = getWorkingHoursMinutes(workingHours);
   return toHourMinute(workedMinutes > standardDayMinutes ? workedMinutes - standardDayMinutes : 0);
 };
 
 const sortAttendanceByDateDesc = (items) =>
   [...items].sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+const normalizeTemporarySiteAssignments = (items) =>
+  Array.isArray(items)
+    ? items
+        .map((item) => ({
+          siteId: (item?.siteId || "").trim(),
+          startDate: normalizeDateKey(item?.startDate || ""),
+          endDate: normalizeDateKey(item?.endDate || ""),
+        }))
+        .filter((item) => item.siteId && item.startDate && item.endDate && item.startDate <= item.endDate)
+    : [];
+
+const resolveSiteForDate = (userData, date) => {
+  const normalizedDate = normalizeDateKey(date);
+  const primarySiteId = (userData?.primarySiteId || "").trim();
+  const temporarySiteAssignments = normalizeTemporarySiteAssignments(
+    userData?.temporarySiteAssignments
+  );
+
+  // Latest matching temporary assignment wins.
+  for (let index = temporarySiteAssignments.length - 1; index >= 0; index -= 1) {
+    const assignment = temporarySiteAssignments[index];
+    if (normalizedDate >= assignment.startDate && normalizedDate <= assignment.endDate) {
+      return { siteId: assignment.siteId, siteType: "temporary" };
+    }
+  }
+
+  if (primarySiteId) {
+    return { siteId: primarySiteId, siteType: "primary" };
+  }
+
+  return { siteId: "", siteType: "none" };
+};
 
 export async function getUserAttendance(email) {
   const configError = getConfigErrorResponse();
@@ -417,22 +515,22 @@ export async function saveTodayAttendance({
     const todayDate = getTodayDateKey();
     const userRef = doc(db, "users", normalizedEmail);
     const snapshot = await getDoc(userRef);
+    const userData = snapshot.data() || {};
     const existingAttendance = Array.isArray(snapshot.data()?.attendance)
       ? snapshot.data().attendance
       : [];
-
-    const nextEntry = {
+    const resolvedSite = resolveSiteForDate(userData, todayDate);
+    const workingHours = normalizeWorkingHoursValue(userData?.workingHours || "08:00");
+    const nextEntry = buildAttendanceEntry({
       date: todayDate,
-      intime: isWeekoff || isLeave ? "" : normalizedInTime,
-      outtime: isWeekoff || isLeave ? "" : normalizedOutTime,
-      overtime:
-        isWeekoff || isLeave
-          ? "00:00"
-          : calculateOvertime(normalizedInTime, normalizedOutTime),
+      intime: normalizedInTime,
+      outtime: normalizedOutTime,
       weekoff: isWeekoff,
       leave: isLeave,
-      updatedAt: new Date().toISOString(),
-    };
+      siteId: resolvedSite.siteId,
+      siteType: resolvedSite.siteType,
+      workingHours,
+    });
 
     const existingIndex = existingAttendance.findIndex(
       (item) => (item?.date || "") === todayDate
@@ -487,22 +585,39 @@ const upsertAttendanceForDate = ({ attendance, date, patch }) => {
   return sortAttendanceByDateDesc(next);
 };
 
-const buildAttendanceEntry = ({ date, intime, outtime, weekoff, leave }) => {
+const buildAttendanceEntry = ({
+  date,
+  intime,
+  outtime,
+  weekoff,
+  leave,
+  siteId = "",
+  siteType = "none",
+  workingHours = "08:00",
+}) => {
   const normalizedInTime = normalizeTimeValue(intime);
   const normalizedOutTime = normalizeTimeValue(outtime);
   const isWeekoff = Boolean(weekoff);
   const isLeave = Boolean(leave);
+  const normalizedWorkingHours = normalizeWorkingHoursValue(workingHours);
+  const totalWorkingHours = isWeekoff || isLeave
+    ? "00:00"
+    : calculateWorkedHours(normalizedInTime, normalizedOutTime);
 
   return {
     date,
     intime: isWeekoff || isLeave ? "" : normalizedInTime,
     outtime: isWeekoff || isLeave ? "" : normalizedOutTime,
+    workingHours: normalizedWorkingHours,
+    totalWorkingHours,
     overtime:
       isWeekoff || isLeave
         ? "00:00"
-        : calculateOvertime(normalizedInTime, normalizedOutTime),
+        : calculateOvertime(normalizedInTime, normalizedOutTime, normalizedWorkingHours),
     weekoff: isWeekoff,
     leave: isLeave,
+    siteId: (siteId || "").trim(),
+    siteType: siteType || "none",
     updatedAt: new Date().toISOString(),
   };
 };
@@ -566,13 +681,19 @@ export async function adminUpdateUserAttendanceByDate({
 
     const userRef = doc(db, "users", normalizedEmail);
     const snap = await getDoc(userRef);
+    const userData = snap.data() || {};
+    const workingHours = normalizeWorkingHoursValue(userData?.workingHours || "08:00");
     const existing = ensureAttendanceArray(snap.data()?.attendance);
+    const resolvedSite = resolveSiteForDate(userData, normalizedDate);
     const entry = buildAttendanceEntry({
       date: normalizedDate,
       intime,
       outtime,
       weekoff,
       leave,
+      siteId: resolvedSite.siteId,
+      siteType: resolvedSite.siteType,
+      workingHours,
     });
     const nextAttendance = upsertAttendanceForDate({
       attendance: existing,
@@ -622,13 +743,19 @@ export async function adminBulkSetLeaveByDate({
     for (const email of emails) {
       const userRef = doc(db, "users", email);
       const snap = await getDoc(userRef);
+      const userData = snap.data() || {};
+      const workingHours = normalizeWorkingHoursValue(userData?.workingHours || "08:00");
       const existing = ensureAttendanceArray(snap.data()?.attendance);
+      const resolvedSite = resolveSiteForDate(userData, normalizedDate);
       const entry = buildAttendanceEntry({
         date: normalizedDate,
         intime: "",
         outtime: "",
         weekoff: false,
         leave: Boolean(leave),
+        siteId: resolvedSite.siteId,
+        siteType: resolvedSite.siteType,
+        workingHours,
       });
       const nextAttendance = upsertAttendanceForDate({
         attendance: existing,
@@ -669,12 +796,17 @@ export async function adminMarkWeekoffForAllUsersByDate({ date }) {
     for (const user of userProfiles) {
       const email = (user.email || "").trim().toLowerCase();
       const existing = ensureAttendanceArray(user.attendance);
+      const resolvedSite = resolveSiteForDate(user, normalizedDate);
+      const workingHours = normalizeWorkingHoursValue(user?.workingHours || "08:00");
       const entry = buildAttendanceEntry({
         date: normalizedDate,
         intime: "",
         outtime: "",
         weekoff: true,
         leave: false,
+        siteId: resolvedSite.siteId,
+        siteType: resolvedSite.siteType,
+        workingHours,
       });
       const nextAttendance = upsertAttendanceForDate({
         attendance: existing,
@@ -719,33 +851,47 @@ export async function adminBulkSetUserAttendanceRange({
 
     const userRef = doc(db, "users", normalizedEmail);
     const snap = await getDoc(userRef);
+    const userData = snap.data() || {};
+    const workingHours = normalizeWorkingHoursValue(userData?.workingHours || "08:00");
     let nextAttendance = ensureAttendanceArray(snap.data()?.attendance);
 
     for (const date of dates) {
       let entry = null;
       if (action === "leave") {
+        const resolvedSite = resolveSiteForDate(userData, date);
         entry = buildAttendanceEntry({
           date,
           intime: "",
           outtime: "",
           weekoff: false,
           leave: true,
+          siteId: resolvedSite.siteId,
+          siteType: resolvedSite.siteType,
+          workingHours,
         });
       } else if (action === "weekoff") {
+        const resolvedSite = resolveSiteForDate(userData, date);
         entry = buildAttendanceEntry({
           date,
           intime: "",
           outtime: "",
           weekoff: true,
           leave: false,
+          siteId: resolvedSite.siteId,
+          siteType: resolvedSite.siteType,
+          workingHours,
         });
       } else {
+        const resolvedSite = resolveSiteForDate(userData, date);
         entry = buildAttendanceEntry({
           date,
           intime: "",
           outtime: "",
           weekoff: false,
           leave: false,
+          siteId: resolvedSite.siteId,
+          siteType: resolvedSite.siteType,
+          workingHours,
         });
       }
 
@@ -767,6 +913,376 @@ export async function adminBulkSetUserAttendanceRange({
     );
 
     return { ok: true, attendance: sortAttendanceByDateDesc(nextAttendance) };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+const WEEK_DAYS = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
+
+const getDayNameFromDateKey = (dateKey) => {
+  const normalized = normalizeDateKey(dateKey);
+  if (!normalized) {
+    return "";
+  }
+  const date = new Date(`${normalized}T00:00:00`);
+  return WEEK_DAYS[date.getDay()] || "";
+};
+
+const WORK_CONFIG_COLLECTION = "adminSettings";
+const WORK_CONFIG_DOC = "workConfig";
+
+export async function getAdminWorkConfig() {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const ref = doc(db, WORK_CONFIG_COLLECTION, WORK_CONFIG_DOC);
+    const snap = await getDoc(ref);
+    const data = snap.data() || {};
+
+    return {
+      ok: true,
+      config: {
+        monthlyWeekoffDates: Array.isArray(data.monthlyWeekoffDates)
+          ? [...new Set(data.monthlyWeekoffDates.map((item) => normalizeDateKey(item)).filter(Boolean))]
+          : [],
+        weeklyWeekoffDays: Array.isArray(data.weeklyWeekoffDays)
+          ? [...new Set(data.weeklyWeekoffDays.filter(Boolean))]
+          : [],
+        sites: Array.isArray(data.sites)
+          ? data.sites
+              .map((site) => ({
+                id: (site?.id || "").trim(),
+                name: (site?.name || "").trim(),
+                address: (site?.address || "").trim(),
+              }))
+              .filter((site) => site.id && site.name)
+          : [],
+      },
+    };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+export async function saveAdminWorkConfig({
+  monthlyWeekoffDates,
+  weeklyWeekoffDays,
+  sites,
+}) {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const normalizedMonthlyDates = Array.isArray(monthlyWeekoffDates)
+      ? [...new Set(monthlyWeekoffDates.map((item) => normalizeDateKey(item)).filter(Boolean))]
+      : [];
+    const normalizedWeeklyDays = Array.isArray(weeklyWeekoffDays)
+      ? [...new Set(weeklyWeekoffDays.filter((item) => WEEK_DAYS.includes(item)))]
+      : [];
+    const normalizedSites = Array.isArray(sites)
+      ? sites
+          .map((site) => ({
+            id: (site?.id || "").trim(),
+            name: (site?.name || "").trim(),
+            address: (site?.address || "").trim(),
+          }))
+          .filter((site) => site.id && site.name)
+      : [];
+
+    await setDoc(
+      doc(db, WORK_CONFIG_COLLECTION, WORK_CONFIG_DOC),
+      {
+        monthlyWeekoffDates: normalizedMonthlyDates,
+        weeklyWeekoffDays: normalizedWeeklyDays,
+        sites: normalizedSites,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true }
+    );
+
+    return {
+      ok: true,
+      config: {
+        monthlyWeekoffDates: normalizedMonthlyDates,
+        weeklyWeekoffDays: normalizedWeeklyDays,
+        sites: normalizedSites,
+      },
+    };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+export async function adminAssignSiteToUsersBulk({
+  siteId,
+  userEmails,
+}) {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const normalizedSiteId = (siteId || "").trim();
+    const emails = Array.isArray(userEmails)
+      ? [...new Set(userEmails.map((item) => (item || "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+
+    if (!normalizedSiteId) {
+      return { ok: false, error: "Site is required." };
+    }
+    if (emails.length === 0) {
+      return { ok: false, error: "Select at least one user." };
+    }
+
+    for (const email of emails) {
+      const ref = doc(db, "users", email);
+      const snap = await getDoc(ref);
+      const assignedSiteIds = Array.isArray(snap.data()?.assignedSiteIds)
+        ? snap.data().assignedSiteIds
+        : [];
+      const nextAssignedSiteIds = [...new Set([...assignedSiteIds, normalizedSiteId])];
+
+      await setDoc(
+        ref,
+        {
+          email,
+          primarySiteId: normalizedSiteId,
+          assignedSiteIds: nextAssignedSiteIds,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    return { ok: true, assignedUsers: emails.length };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+export async function adminSetUserSitesBulk({
+  mainSiteId,
+  temporarySiteId,
+  temporaryStartDate,
+  temporaryEndDate,
+  userEmails,
+}) {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const normalizedMainSiteId = (mainSiteId || "").trim();
+    const normalizedTemporarySiteId = (temporarySiteId || "").trim();
+    const normalizedStart = normalizeDateKey(temporaryStartDate || "");
+    const normalizedEnd = normalizeDateKey(temporaryEndDate || "");
+    const emails = Array.isArray(userEmails)
+      ? [...new Set(userEmails.map((item) => (item || "").trim().toLowerCase()).filter(Boolean))]
+      : [];
+
+    if (!normalizedMainSiteId) {
+      return { ok: false, error: "Main site is required." };
+    }
+    if (emails.length === 0) {
+      return { ok: false, error: "Select at least one user." };
+    }
+    if (normalizedTemporarySiteId && (!normalizedStart || !normalizedEnd || normalizedStart > normalizedEnd)) {
+      return {
+        ok: false,
+        error: "Temporary site requires valid start and end dates.",
+      };
+    }
+
+    for (const email of emails) {
+      const ref = doc(db, "users", email);
+      const snap = await getDoc(ref);
+      const data = snap.data() || {};
+
+      const assignedSiteIds = Array.isArray(data.assignedSiteIds) ? data.assignedSiteIds : [];
+      let nextAssignedSiteIds = [...new Set([...assignedSiteIds, normalizedMainSiteId])];
+      if (normalizedTemporarySiteId) {
+        nextAssignedSiteIds = [...new Set([...nextAssignedSiteIds, normalizedTemporarySiteId])];
+      }
+
+      const tempAssignments = normalizeTemporarySiteAssignments(data.temporarySiteAssignments);
+      const nextTempAssignments = normalizedTemporarySiteId
+        ? [
+            ...tempAssignments,
+            {
+              siteId: normalizedTemporarySiteId,
+              startDate: normalizedStart,
+              endDate: normalizedEnd,
+            },
+          ]
+        : tempAssignments;
+
+      await setDoc(
+        ref,
+        {
+          email,
+          primarySiteId: normalizedMainSiteId,
+          assignedSiteIds: nextAssignedSiteIds,
+          temporarySiteAssignments: nextTempAssignments,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    return { ok: true, updatedUsers: emails.length };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+export async function adminSetWorkingHoursForAllUsers({ workingHours }) {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const normalizedWorkingHours = normalizeWorkingHoursValue(workingHours || "08:00");
+    const usersSnap = await getDocs(collection(db, "users"));
+    const userProfiles = usersSnap.docs
+      .map((item) => item.data())
+      .filter((item) => (item.role || "user") === "user" && item.email);
+
+    for (const user of userProfiles) {
+      const email = (user.email || "").trim().toLowerCase();
+      const existingAttendance = ensureAttendanceArray(user.attendance);
+      const nextAttendance = sortAttendanceByDateDesc(
+        existingAttendance.map((item) =>
+          buildAttendanceEntry({
+            date: item?.date || "",
+            intime: item?.intime || "",
+            outtime: item?.outtime || "",
+            weekoff: Boolean(item?.weekoff),
+            leave: Boolean(item?.leave),
+            siteId: item?.siteId || "",
+            siteType: item?.siteType || "none",
+            workingHours: normalizedWorkingHours,
+          })
+        )
+      );
+
+      await setDoc(
+        doc(db, "users", email),
+        {
+          email,
+          workingHours: normalizedWorkingHours,
+          attendance: nextAttendance,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    return { ok: true, updatedUsers: userProfiles.length, workingHours: normalizedWorkingHours };
+  } catch (error) {
+    return { ok: false, error: getFriendlyError(error) };
+  }
+}
+
+export async function adminApplyWeekoffRulesToUsers({
+  monthlyWeekoffDates,
+  weeklyWeekoffDays,
+  startDate,
+  endDate,
+}) {
+  const configError = getConfigErrorResponse();
+  if (configError || !db) {
+    return configError || { ok: false, error: "Firestore is not configured." };
+  }
+
+  try {
+    const datesInRange = getDateRange(startDate, endDate);
+    if (datesInRange.length === 0) {
+      return { ok: false, error: "Invalid date range." };
+    }
+
+    const monthlyDates = Array.isArray(monthlyWeekoffDates)
+      ? monthlyWeekoffDates.map((item) => normalizeDateKey(item)).filter(Boolean)
+      : [];
+    const weeklyDays = Array.isArray(weeklyWeekoffDays)
+      ? weeklyWeekoffDays.filter((item) => WEEK_DAYS.includes(item))
+      : [];
+
+    const targetDates = new Set();
+    for (const date of datesInRange) {
+      if (monthlyDates.includes(date)) {
+        targetDates.add(date);
+      }
+      const dayName = getDayNameFromDateKey(date);
+      if (weeklyDays.includes(dayName)) {
+        targetDates.add(date);
+      }
+    }
+
+    if (targetDates.size === 0) {
+      return { ok: false, error: "No weekoff dates matched the selected range." };
+    }
+
+    const usersSnap = await getDocs(collection(db, "users"));
+    const userProfiles = usersSnap.docs
+      .map((item) => item.data())
+      .filter((item) => (item.role || "user") === "user" && item.email);
+
+    for (const user of userProfiles) {
+      const email = (user.email || "").trim().toLowerCase();
+      let nextAttendance = ensureAttendanceArray(user.attendance);
+      const workingHours = normalizeWorkingHoursValue(user?.workingHours || "08:00");
+      for (const date of targetDates) {
+        const resolvedSite = resolveSiteForDate(user, date);
+        const entry = buildAttendanceEntry({
+          date,
+          intime: "",
+          outtime: "",
+          weekoff: true,
+          leave: false,
+          siteId: resolvedSite.siteId,
+          siteType: resolvedSite.siteType,
+          workingHours,
+        });
+        nextAttendance = upsertAttendanceForDate({
+          attendance: nextAttendance,
+          date,
+          patch: entry,
+        });
+      }
+
+      await setDoc(
+        doc(db, "users", email),
+        {
+          email,
+          attendance: sortAttendanceByDateDesc(nextAttendance),
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+    }
+
+    return {
+      ok: true,
+      affectedUsers: userProfiles.length,
+      affectedDates: [...targetDates].sort(),
+    };
   } catch (error) {
     return { ok: false, error: getFriendlyError(error) };
   }

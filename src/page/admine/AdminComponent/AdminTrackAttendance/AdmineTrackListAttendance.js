@@ -220,9 +220,12 @@ export default function AdmineTrackListAttendance({
       "AttendanceDate",
       "InTime",
       "OutTime",
+      "DayWorkingHours",
+      "TotalWorkingHoursDay",
       "Overtime",
       "Weekoff",
       "Leave",
+      "SiteId",
     ];
 
     const rows = [];
@@ -236,6 +239,9 @@ export default function AdmineTrackListAttendance({
           user.address || "",
           user.roleNo || "",
           "",
+          "",
+          "",
+          user.workingHours || "08:00",
           "",
           "",
           "",
@@ -253,9 +259,12 @@ export default function AdmineTrackListAttendance({
             item.date || "",
             item.intime || "",
             item.outtime || "",
+            item.workingHours || user.workingHours || "08:00",
+            item.totalWorkingHours || "",
             item.overtime || "",
             item.weekoff ? "Yes" : "No",
             item.leave ? "Yes" : "No",
+            item.siteId || "",
           ]);
         }
       }
@@ -603,10 +612,16 @@ export default function AdmineTrackListAttendance({
                     <p>{formatTimeWithMeridiem(item.intime)}</p>
                     <p className="text-gray-600">Out</p>
                     <p>{formatTimeWithMeridiem(item.outtime)}</p>
+                    <p className="text-gray-600">Working Hrs</p>
+                    <p>{item.workingHours || "-"}</p>
+                    <p className="text-gray-600">Total Worked</p>
+                    <p>{item.totalWorkingHours || "00:00"}</p>
                     <p className="text-gray-600">Leave</p>
                     <p>{item.leave ? "Yes" : "No"}</p>
                     <p className="text-gray-600">Weekoff</p>
                     <p>{item.weekoff ? "Yes" : "No"}</p>
+                    <p className="text-gray-600">Site</p>
+                    <p>{item.siteId || "-"}</p>
                   </div>
                   <button
                     type="button"
@@ -632,8 +647,12 @@ export default function AdmineTrackListAttendance({
                     <th className="px-3 py-2 text-left">Date</th>
                     <th className="px-3 py-2 text-left">In</th>
                     <th className="px-3 py-2 text-left">Out</th>
+                    <th className="px-3 py-2 text-left">Working Hrs</th>
+                    <th className="px-3 py-2 text-left">Total Worked</th>
+                    <th className="px-3 py-2 text-left">Overtime</th>
                     <th className="px-3 py-2 text-left">Leave</th>
                     <th className="px-3 py-2 text-left">Weekoff</th>
+                    <th className="px-3 py-2 text-left">Site</th>
                     <th className="px-3 py-2 text-left">Action</th>
                   </tr>
                 </thead>
@@ -643,8 +662,12 @@ export default function AdmineTrackListAttendance({
                       <td className="px-3 py-2">{item.date || "-"}</td>
                       <td className="px-3 py-2">{formatTimeWithMeridiem(item.intime)}</td>
                       <td className="px-3 py-2">{formatTimeWithMeridiem(item.outtime)}</td>
+                      <td className="px-3 py-2">{item.workingHours || "-"}</td>
+                      <td className="px-3 py-2">{item.totalWorkingHours || "00:00"}</td>
+                      <td className="px-3 py-2">{item.overtime || "00:00"}</td>
                       <td className="px-3 py-2">{item.leave ? "Yes" : "No"}</td>
                       <td className="px-3 py-2">{item.weekoff ? "Yes" : "No"}</td>
+                      <td className="px-3 py-2">{item.siteId || "-"}</td>
                       <td className="px-3 py-2">
                         <button
                           type="button"

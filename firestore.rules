@@ -22,5 +22,9 @@ service cloud.firestore {
       allow update: if isOwner(emailDocId) || isAdmin();
       allow delete: if isAdmin();
     }
+
+    match /adminSettings/{docId} {
+      allow read, create, update, delete: if isAdmin();
+    }
   }
 }

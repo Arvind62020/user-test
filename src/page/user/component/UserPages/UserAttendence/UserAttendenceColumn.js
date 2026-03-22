@@ -38,6 +38,8 @@ export default function UserAttendenceColumn({ attendance }) {
               <p>{item.weekoff ? "Yes" : "No"}</p>
               <p className="text-gray-600">Leave</p>
               <p>{item.leave ? "Yes" : "No"}</p>
+              <p className="text-gray-600">Site</p>
+              <p>{item.siteId || "-"}</p>
             </div>
           </article>
         ))}
@@ -53,6 +55,7 @@ export default function UserAttendenceColumn({ attendance }) {
               <th className="px-3 py-2 text-left">Overtime</th>
               <th className="px-3 py-2 text-left">Weekoff</th>
               <th className="px-3 py-2 text-left">Leave</th>
+              <th className="px-3 py-2 text-left">Site</th>
             </tr>
           </thead>
           <tbody>
@@ -64,6 +67,7 @@ export default function UserAttendenceColumn({ attendance }) {
                 <td className="px-3 py-2">{item.overtime || "00:00"}</td>
                 <td className="px-3 py-2">{item.weekoff ? "Yes" : "No"}</td>
                 <td className="px-3 py-2">{item.leave ? "Yes" : "No"}</td>
+                <td className="px-3 py-2">{item.siteId || "-"}</td>
               </tr>
             ))}
           </tbody>

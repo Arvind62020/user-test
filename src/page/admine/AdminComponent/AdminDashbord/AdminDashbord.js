@@ -9,6 +9,7 @@ import {
 } from "@/page/Auth/Auth";
 import AdminEditeUserDetails from "../AdminEditUserDetails/AdminEditeUserDetails";
 import AdmineTrackListAttendance from "../AdminTrackAttendance/AdmineTrackListAttendance";
+import WorkingHour from "../AdminForUseWork/WorkingHour";
 
 export default function AdminDashbord() {
   const [currentUser, setCurrentUser] = useState(null);
@@ -174,6 +175,8 @@ export default function AdminDashbord() {
         onRefresh={loadAdminData}
         selectedUserEmailFromAdmin={selectedUser?.email || ""}
       />
+
+      <WorkingHour users={users} onRefresh={loadAdminData} />
 
       {status.type === "success" && (
         <p className="rounded border border-green-200 bg-green-50 px-3 py-2 text-green-700">
