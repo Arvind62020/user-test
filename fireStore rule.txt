@@ -1,0 +1,113 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /users/{email} {
+      allow read, write: if request.auth != null 
+                         && request.auth.token.email == email;
+    }
+    // 🔐 Permissions
+      allow read: if myEmailDoc() || amAdmin();
+      allow create: if myEmailDoc();        // user creates own profile
+      allow update: if myEmailDoc() || amAdmin();
+      allow delete: if amAdmin();           // only admin can delete
+  }
+}
+
+
++service cloud.firestore {
++  match /databases/{database}/documents {
++    function isSignedIn() {
++      return request.auth != null;
++    }
++
++    function isOwner(emailDocId) {
++      return isSignedIn() && request.auth.token.email == emailDocId;
++    }
++
++    function isAdmin() {
++      return isSignedIn() &&
++        exists(/databases/$(database)/documents/users/$(request.auth.token.email)) &&
++        get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role == "admin";
++    }
++
++    match /users/{emailDocId} {
++      allow read: if isOwner(emailDocId) || isAdmin();
++      allow create: if isOwner(emailDocId) || isAdmin();
++      allow update: if isOwner(emailDocId) || isAdmin();
++      allow delete: if isAdmin();
++    }
++  }
++}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+=================================================================================>
+
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    match /users/{email} {
+      allow read, write: if request.auth != null 
+                         && request.auth.token.email == email;
+    }
+    // 🔐 Permissions
+      allow read: if myEmailDoc() || amAdmin();
+      allow create: if myEmailDoc();        // user creates own profile
+      allow update: if myEmailDoc() || amAdmin();
+      allow delete: if amAdmin();           // only admin can delete
+  }
+}
+
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(emailDocId) {
+      return isSignedIn() && request.auth.token.email == emailDocId;
+    }
+    function isAdmin() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.token.email)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.token.email)).data.role == "admin";
+    }
+
+    match /users/{emailDocId} {
+      allow read: if isOwner(emailDocId) || isAdmin();
+      allow create: if isOwner(emailDocId) || isAdmin();
+      allow update: if isOwner(emailDocId) || isAdmin();
+      allow delete: if isAdmin();
+    }
+  }
+}
+
+
+
+
+
+
+
+
+
